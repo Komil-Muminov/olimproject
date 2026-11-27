@@ -7,7 +7,7 @@ from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
 from report_fast import _cell, title_rows
-from report_source import data_rows, head_row, show, sources as table_sources, table_name
+from report_source import data_rows, head_row, load_sheet, show, sources as table_sources, table_name
 from report_styles import BORDER, CENTER, NUM, fill_color
 from utils import format_money, to_num_safe
 
@@ -40,11 +40,13 @@ def collect(paths: list, mappings: dict, keep, progress=lambda p, t: None) -> di
     """keep(значения, настройка) → брать ли строку: False — нет, True — да, [метки] — да, с метками (найденные ИНН).
     → {"sources", "heads", "hits", "per", "by_tag": {(метка, таблица): [строк, сумма]}, "cut"}."""
     sources, hits, heads, per, by_tag, cut = table_sources(paths, mappings or {}), [], [], [], {}, False
+    books = {}                                  # каждый файл открывается один раз, лист читается один раз
     for src, (p, m) in enumerate(sources):
         progress(int(90 * src / max(len(sources), 1)), f"Ищу в {os.path.basename(p)}…")
-        heads.append(head_row(p, m))
+        sheet = load_sheet(p, m["sheet"], books)
+        heads.append(head_row(sheet, m))
         count, total = 0, 0.0
-        for r, values in data_rows(p, m):
+        for r, values in data_rows(sheet, m):
             got = keep(values, m)
             if not got:
                 continue

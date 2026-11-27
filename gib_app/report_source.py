@@ -24,15 +24,19 @@ def sources(paths: list, mappings: dict) -> list:
     return [(p, m) for p in paths for m in (mappings.get(p) if isinstance(mappings.get(p), list) else [])]
 
 
-def _sheet(path: str, name: str):
+def load_sheet(path: str, name: str, books: dict | None = None):
+    """Лист файла; books — открытые книги ({файл: книга}), чтобы листы одного файла не открывали его заново."""
     from python_calamine import CalamineWorkbook
 
-    return CalamineWorkbook.from_path(real_path(path)).get_sheet_by_name(name)
+    books = {} if books is None else books
+    if path not in books:
+        books[path] = CalamineWorkbook.from_path(real_path(path))
+    return books[path].get_sheet_by_name(name)
 
 
-def data_rows(path: str, m: dict):
+def data_rows(sheet, m: dict):
     """(строка Excel, значения) — строки данных листа: ниже m["head"], до m["last"] (если указан)."""
-    for i, values in enumerate(_sheet(path, m["sheet"]).iter_rows()):          # строки — с первой строки листа
+    for i, values in enumerate(sheet.iter_rows()):          # строки — с первой строки листа
         if i <= m["head"]:
             continue
         if m.get("last") and i + 1 > m["last"]:
@@ -40,12 +44,12 @@ def data_rows(path: str, m: dict):
         yield i + 1, values
 
 
-def head_row(path: str, m: dict) -> list:
+def head_row(sheet, m: dict) -> list:
     """Названия колонок (строка над данными, над итогами — если они есть)."""
     head = m.get("labels_row", m["head"])
     if head < 0:
         return []
-    for i, values in enumerate(_sheet(path, m["sheet"]).iter_rows()):
+    for i, values in enumerate(sheet.iter_rows()):
         if i == head:
             return [text(v) for v in values]
     return []

@@ -2,14 +2,15 @@
 суммы строки (по колонкам «Сумма» из карточки). Отдельный Excel: где нашлось и сумма — по файлам и по каждому ИНН,
 ниже строки как есть."""
 import re
+from datetime import date, datetime
 
 from openpyxl import Workbook
 
 from inn_keys import match_key
 from report_rows import collect, in_range, row_sum, threshold_text, write_rows_sheet
-from report_source import show
 
 TITLE_INNS = 3          # больше ИНН — в названии файла только их число
+SEP = "\x00"            # между ячейками строки: не цифра — ИНН из соседних ячеек не склеятся
 
 
 def clean_inn(text: str) -> str:
@@ -34,9 +35,35 @@ def inn_pattern(inns: list):
     return re.compile(rf"(?<!\d)0*({keys})(?!\d)")
 
 
-def inns_in_row(values, pattern, by_key: dict) -> list:
-    """Какие из искомых ИНН есть в строке (в любой ячейке)."""
-    found = {m.group(1) for v in values if v not in (None, "") for m in pattern.finditer(str(show(v)))}
+def row_text(values, skip_dates: bool) -> str:
+    """Все ячейки строки одним текстом (как в отчёте: целое число без «.0», дата — дд.мм.гггг) через SEP.
+    Дата — не больше 4 цифр подряд: при длинных ИНН пропускается."""
+    parts = []
+    for v in values:
+        t = type(v)
+        if t is str:
+            if v:
+                parts.append(v)
+        elif t is float:
+            parts.append(str(int(v)) if v.is_integer() else str(v))
+        elif v is None:
+            continue
+        elif isinstance(v, (datetime, date)):
+            if not skip_dates:
+                parts.append(v.strftime("%d.%m.%Y"))
+        elif isinstance(v, float) and v.is_integer():
+            parts.append(str(int(v)))
+        elif v != "":
+            parts.append(str(v))
+    return SEP.join(parts)
+
+
+def inns_in_row(values, pattern, by_key: dict, skip_dates: bool | None = None) -> list:
+    """Какие из искомых ИНН есть в строке (в любой ячейке). skip_dates — см. row_text (None — по длине ИНН)."""
+    text = row_text(values, min(map(len, by_key)) > 4 if skip_dates is None else skip_dates)
+    if not pattern.search(text):                    # почти все строки — без искомых ИНН
+        return []
+    found = {m.group(1) for m in pattern.finditer(text)}
     return [inn for key, inn in by_key.items() if key in found]
 
 
@@ -52,11 +79,11 @@ def write_filter_report(path: str, paths: list, mappings: dict, inns: list = (),
     "missing": [ИНН, которых нет ни в одном файле]}."""
     by_key = {match_key(i): i for i in inns}
     pattern = inn_pattern(inns) if inns else None
+    skip_dates = bool(by_key) and min(map(len, by_key)) > 4
 
     def keep(values, m):
-        if not in_range(row_sum(values, m), threshold):
-            return False
-        return inns_in_row(values, pattern, by_key) if pattern else True
+        tags = inns_in_row(values, pattern, by_key, skip_dates) if pattern else True          # сначала ИНН — так быстрее
+        return tags if tags and in_range(row_sum(values, m), threshold) else False
 
     found = collect(paths, mappings, keep, progress)
     title = filter_title(inns, threshold)

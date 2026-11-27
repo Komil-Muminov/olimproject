@@ -12,7 +12,7 @@ from column_entry import to_mapping  # noqa: E402
 from column_spec import SpecError, parse  # noqa: E402
 from file_sheets import read_sheets  # noqa: E402
 from registry_columns import guess_header  # noqa: E402
-from report_source import data_rows, head_row  # noqa: E402
+from report_source import data_rows, head_row, load_sheet  # noqa: E402
 
 INNS = [f"{100000000 + i * 7919:09d}" for i in range(3)]
 
@@ -46,10 +46,10 @@ class ColumnEntryTest(unittest.TestCase):
         sheet = read_sheets(path)["sheets"]["Л"]
         m = to_mapping("Л", sheet, {"inn": "a4-a5", "sums": "c"})
         self.assertEqual((m["head"], m["last"], m["sums"]), (2, 5, [2]))
-        self.assertEqual([r for r, _ in data_rows(path, m)], [4, 5])
+        self.assertEqual([r for r, _ in data_rows(load_sheet(path, "Л"), m)], [4, 5])
         m = to_mapping("Л", sheet, {"inn": "a", "sums": "c"})
         self.assertEqual((m["head"], m["labels_row"]), (2, 1))
-        self.assertEqual(head_row(path, m), ["ИНН", "Название", "Сумма"])
+        self.assertEqual(head_row(load_sheet(path, "Л"), m), ["ИНН", "Название", "Сумма"])
 
     def test_errors(self):
         sheet = read_sheets(_book({"Л": [["ИНН"], ["нет"]]}))["sheets"]["Л"]
