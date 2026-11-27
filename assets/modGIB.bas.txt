@@ -106,6 +106,14 @@ Private mStatusShown As Boolean
 Private mLastReport As String
 Private mTranslit As Variant
 
+' Снимок в памяти. Пока в Excel что-то скопировано (CutCopyMode), запись на
+' лист снимка или в имя книги отменила бы копирование пользователя - после
+' перехода на лист бюджета вставлять было бы нечего. Поэтому в это время
+' снимок (только формулы и значения) хранится здесь.
+Private mMemSet As Boolean
+Private mMem As TSnap
+Private mMemF As Variant
+
 '==========================================================================
 '  ТОЧКИ ВХОДА
 '==========================================================================
@@ -855,8 +863,9 @@ End Function
 ' (0 - помещается или это не вставка в таблицу). Учитывается одна
 ' прямоугольная область, которая начинается в строках данных (или в строке
 ' "Чамъ", если строк несколько), задевает столбцы таблицы и приносит
-' непустые данные в строку "Чамъ" и ниже. Очистка ячеек (Delete) и
-' правка одной ячейки строки "Чамъ" таблицу не расширяют.
+' непустые данные в строку "Чамъ" и ниже. Одно назначение, вписанное или
+' вставленное в строку "Чамъ", тоже добавляется новой строкой. Очистка
+' ячеек (Delete) и правка итогов строки "Чамъ" таблицу не расширяют.
 Private Function OverflowRows(ByVal ws As Worksheet, L As TLayout, ByVal Target As Range) As Long
     Dim topRow As Long, botRow As Long, c1 As Long, c2 As Long
     Dim v As Variant, i As Long, j As Long, hasData As Boolean
@@ -868,7 +877,12 @@ Private Function OverflowRows(ByVal ws As Worksheet, L As TLayout, ByVal Target 
     c1 = Target.Column
     c2 = c1 + Target.Columns.Count - 1
     If botRow < L.SumRow Or topRow < L.FirstRow Or topRow > L.SumRow Then Exit Function
-    If topRow = L.SumRow And Target.Rows.Count = 1 Then Exit Function
+    ' одна строка на строке "Чамъ": новое назначение, только если появился
+    ' текст в столбце "Номгуи корхонахо" (правка итогов таблицу не расширяет)
+    If topRow = L.SumRow And Target.Rows.Count = 1 Then
+        If L.NameCol < c1 Or L.NameCol > c2 Then Exit Function
+        If Len(Trim$(CellText(ws.Cells(L.SumRow, L.NameCol)))) = 0 Then Exit Function
+    End If
     If c1 > TableLastCol(L) Or c2 < TableFirstCol(L) Then Exit Function
     If botRow - L.LastRow > MAX_ADD_ROWS Then Exit Function
 
@@ -892,8 +906,16 @@ Private Function PastedData(ByVal rng As Range) As Variant
     Dim vals As Variant, frm As Variant, res() As Variant
     Dim i As Long, j As Long, s As String
 
-    vals = rng.Value
-    frm = rng.Formula
+    If rng.Rows.Count = 1 And rng.Columns.Count = 1 Then
+        ' одна ячейка: Excel возвращает значение, а не массив
+        ReDim vals(1 To 1, 1 To 1)
+        ReDim frm(1 To 1, 1 To 1)
+        vals(1, 1) = rng.Value
+        frm(1, 1) = rng.Formula
+    Else
+        vals = rng.Value
+        frm = rng.Formula
+    End If
     ReDim res(1 To rng.Rows.Count, 1 To rng.Columns.Count)
     For i = 1 To rng.Rows.Count
         For j = 1 To rng.Columns.Count
@@ -1043,6 +1065,21 @@ Private Sub SnapTake(ByVal ws As Worksheet, ByVal structChanged As Boolean)
     If r2 < L.SumRow Then r2 = L.SumRow
     If c2 < TableLastCol(L) Then c2 = TableLastCol(L)
     If r2 - L.SumRow + 1 > SNAP_MAX_ROWS Or c2 > SNAP_MAX_COLS Then GoTo Invalid
+    If Application.CutCopyMode <> 0 Then
+        ' в Excel что-то скопировано: снимок только в памяти - лист снимка
+        ' и имя книги не трогаем, иначе Excel отменит копирование
+        sn.Valid = True
+        sn.FmtOK = False
+        sn.SumRow = L.SumRow
+        sn.LastRow = r2
+        sn.LastCol = c2
+        sn.SheetName = ws.Name
+        mMemF = ws.Range(ws.Cells(L.SumRow, 1), ws.Cells(r2, c2)).Formula
+        mMem = sn
+        mMemSet = True
+        Application.EnableEvents = ev
+        Exit Sub
+    End If
     Set snap = SnapSheet(True)
     If snap Is Nothing Then GoTo Invalid
 
@@ -1064,6 +1101,7 @@ Private Sub SnapTake(ByVal ws As Worksheet, ByVal structChanged As Boolean)
         snap.UsedRange.ClearContents
         snap.Range(addr).Formula = ws.Range(addr).Formula
     End If
+    mMemSet = False
     SnapWrite sn
     Application.EnableEvents = ev
     Exit Sub
@@ -1073,7 +1111,15 @@ Fail:
 Invalid:
     On Error Resume Next
     sn.Valid = False
-    SnapWrite sn
+    If Application.CutCopyMode <> 0 Then
+        ' имя книги не меняем (копирование пользователя), но и старому
+        ' снимку больше не доверяем
+        mMem = sn
+        mMemSet = True
+    Else
+        mMemSet = False
+        SnapWrite sn
+    End If
     Application.EnableEvents = ev
 End Sub
 
@@ -1084,7 +1130,11 @@ Private Function SnapUsable(ByVal ws As Worksheet, L As TLayout) As Boolean
     sn = SnapRead()
     If Not sn.Valid Or L.SumRow = 0 Then Exit Function
     If sn.SheetName <> ws.Name Or sn.SumRow <> L.SumRow Then Exit Function
-    SnapUsable = Not (SnapSheet(False) Is Nothing)
+    If mMemSet Then
+        SnapUsable = True
+    Else
+        SnapUsable = Not (SnapSheet(False) Is Nothing)
+    End If
 End Function
 
 ' Вставка могла затереть саму подпись "Чамъ" (например, вставка нескольких
@@ -1134,6 +1184,8 @@ Private Sub RestoreFooter(ByVal ws As Worksheet, ByVal Target As Range)
                 addr = ws.Range(ws.Cells(sn.SumRow, 1), ws.Cells(sn.LastRow, sn.LastCol)).Address
                 ws.Parent.Worksheets(Array(snap.Name, ws.Name)).FillAcrossSheets snap.Range(addr), xlFillWithAll
             End If
+        ElseIf mMemSet Then
+            ws.Range(addr).Formula = MemBlock(r1, r2, tc1, c2)
         Else
             ws.Range(addr).Formula = snap.Range(addr).Formula
         End If
@@ -1160,6 +1212,11 @@ Private Sub SnapMirror(ByVal ws As Worksheet, ByVal isRows As Boolean, ByVal pos
     Dim snap As Worksheet
     Dim ev As Boolean
 
+    If mMemSet Then
+        ' снимок в памяти после вставки строк/столбцов устарел
+        mMem.Valid = False
+        Exit Sub
+    End If
     sn = SnapRead()
     If Not sn.Valid Or sn.SheetName <> ws.Name Then Exit Sub
     Set snap = SnapSheet(False)
@@ -1191,6 +1248,21 @@ Stale:
     Application.EnableEvents = ev
 End Sub
 
+' Формулы снимка в памяти для строк r1..r2, столбцов c1..c2 листа.
+Private Function MemBlock(ByVal r1 As Long, ByVal r2 As Long, _
+                          ByVal c1 As Long, ByVal c2 As Long) As Variant
+    Dim a() As Variant
+    Dim i As Long, j As Long
+
+    ReDim a(1 To r2 - r1 + 1, 1 To c2 - c1 + 1)
+    For i = r1 To r2
+        For j = c1 To c2
+            a(i - r1 + 1, j - c1 + 1) = mMemF(i - mMem.SumRow + 1, j)
+        Next j
+    Next i
+    MemBlock = a
+End Function
+
 ' Скрытый лист снимка; create = True - создать, если его нет.
 Private Function SnapSheet(ByVal create As Boolean) As Worksheet
     Dim prev As Object
@@ -1221,6 +1293,10 @@ End Function
 Private Function SnapRead() As TSnap
     Dim s As String, p() As String
 
+    If mMemSet Then
+        SnapRead = mMem
+        Exit Function
+    End If
     On Error GoTo Done
     s = ThisWorkbook.Names(SNAP_INFO).RefersTo
     If Left$(s, 2) <> "=""" Or Right$(s, 1) <> """" Then Exit Function
